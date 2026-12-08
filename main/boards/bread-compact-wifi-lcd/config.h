@@ -31,9 +31,20 @@
 
 #define BUILTIN_LED_GPIO        GPIO_NUM_NC
 #define BOOT_BUTTON_GPIO        GPIO_NUM_0
-#define TOUCH_BUTTON_GPIO       GPIO_NUM_NC
+#define TOUCH_BUTTON_GPIO       GPIO_NUM_7
 #define VOLUME_UP_BUTTON_GPIO   GPIO_NUM_NC
 #define VOLUME_DOWN_BUTTON_GPIO GPIO_NUM_NC
+
+// Bian Rover V1.5 Exoskeleton: I2C Bus (PCA9685 + Phase 2 Sensors)
+#define ROVER_I2C_SDA_PIN       GPIO_NUM_1
+#define ROVER_I2C_SCL_PIN       GPIO_NUM_2
+#define ROVER_I2C_FREQ_HZ       400000
+#define ROVER_PCA9685_ADDR      0x40
+#define ROVER_PCA9685_PWM_HZ    1000
+#define ROVER_CH_AIN1           0  // Left N20 Forward
+#define ROVER_CH_AIN2           1  // Left N20 Reverse
+#define ROVER_CH_BIN1           2  // Right N20 Forward
+#define ROVER_CH_BIN2           3  // Right N20 Reverse
 
 
 #define DISPLAY_BACKLIGHT_PIN GPIO_NUM_NC

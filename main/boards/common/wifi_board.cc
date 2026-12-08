@@ -11,6 +11,7 @@
 #include <esp_network.h>
 #include <esp_log.h>
 #include <esp_mac.h>
+#include <esp_wifi.h>
 #include <utility>
 
 #include <material_symbols.h>
@@ -23,8 +24,20 @@
 
 static const char *TAG = "WifiBoard";
 
-// Connection timeout in seconds
-static constexpr int CONNECT_TIMEOUT_SEC = 180;
+// Fast reconnect watchdog timeout in seconds (prevents 80s/160s scan backoff lockup)
+static constexpr int CONNECT_TIMEOUT_SEC = 25;
+
+static void ApplyStableWifiRfConfig() {
+    // Use China 1-13 channels, stable HT20 bandwidth, disable Modem Sleep, and clamp TX power
+    // to 13 dBm (52 * 0.25 dBm) to prevent 20 dBm PA current spikes / voltage droop on breadboards
+    // that cause reason:201 (NO_AP_FOUND) and reason:2 (AUTH_EXPIRE) on routers.
+    esp_wifi_set_country_code("CN", true);
+    esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW20);
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    esp_err_t tx_err = esp_wifi_set_max_tx_power(52);
+    esp_wifi_set_inactive_time(WIFI_IF_STA, 60);
+    ESP_LOGI(TAG, "Applied stable WiFi RF config (CN/HT20/PS_NONE/max_tx=52 err=%d)", (int)tx_err);
+}
 
 WifiBoard::WifiBoard() {
     // Create connection timeout timer
@@ -105,8 +118,10 @@ void WifiBoard::TryWifiConnect() {
     if (have_ssid) {
         // Start connection attempt with timeout
         ESP_LOGI(TAG, "Starting WiFi connection attempt");
+        esp_timer_stop(connect_timer_);
         esp_timer_start_once(connect_timer_, CONNECT_TIMEOUT_SEC * 1000000ULL);
         WifiManager::GetInstance().StartStation();
+        ApplyStableWifiRfConfig();
     } else {
         // No SSID configured, enter config mode
         // Wait for the board version to be shown
@@ -120,6 +135,8 @@ void WifiBoard::OnNetworkEvent(NetworkEvent event, const std::string& data) {
         case NetworkEvent::Connected:
             // Stop timeout timer
             esp_timer_stop(connect_timer_);
+            SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+            ApplyStableWifiRfConfig();
 #ifdef CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING
             // make sure blufi resources has been released
             Blufi::GetInstance().deinit();
@@ -135,6 +152,11 @@ void WifiBoard::OnNetworkEvent(NetworkEvent event, const std::string& data) {
             break;
         case NetworkEvent::Disconnected:
             ESP_LOGW(TAG, "WiFi disconnected");
+            if (!in_config_mode_ && !SsidManager::GetInstance().GetSsidList().empty()) {
+                // Arm fast reconnect watchdog so station never stalls in 80s/160s scan backoff
+                esp_timer_stop(connect_timer_);
+                esp_timer_start_once(connect_timer_, CONNECT_TIMEOUT_SEC * 1000000ULL);
+            }
             break;
         case NetworkEvent::WifiConfigModeEnter:
             ESP_LOGI(TAG, "WiFi config mode entered");
@@ -164,11 +186,12 @@ void WifiBoard::OnWifiConnectTimeout(void* arg) {
     auto* board = static_cast<WifiBoard*>(arg);
     auto& ssid_manager = SsidManager::GetInstance();
     if (!ssid_manager.GetSsidList().empty()) {
-        ESP_LOGW(TAG, "WiFi connection timeout, retrying station mode...");
+        ESP_LOGW(TAG, "WiFi reconnect watchdog fired, resetting station PHY...");
         WifiManager::GetInstance().StopStation();
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        vTaskDelay(pdMS_TO_TICKS(500));
         WifiManager::GetInstance().StartStation();
         board->SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+        ApplyStableWifiRfConfig();
         esp_timer_start_once(board->connect_timer_, CONNECT_TIMEOUT_SEC * 1000000ULL);
         return;
     }
