@@ -18,6 +18,7 @@
 #include <esp_timer.h>
 #include <esp_wifi.h>
 #include <driver/gpio.h>
+#include <lwip/sockets.h>
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_lcd_panel_io.h>
@@ -370,6 +371,44 @@ private:
                 bool ok = RoverOtaServer::GetInstance().RequestPowerMode(mode, delay);
                 return ok ? std::string(R"({"ok":true,"mode":")") + mode + R"("})"
                           : std::string(R"({"ok":false,"error":"invalid_mode"})");
+            });
+
+        // 5.6 局域网 Wake-on-LAN 远程开机 (默认华硕 Z690 I225-V: A0:36:BC:B9:23:62)
+        mcp.AddTool(
+            "self.system.wake_pc",
+            "Send a Wake-on-LAN magic packet on the local LAN to power on the user's ASUS Z690 PC.",
+            PropertyList({
+                Property("mac", kPropertyTypeString, std::string("A0:36:BC:B9:23:62")),
+            }),
+            [](const PropertyList& props) -> ReturnValue {
+                std::string mac_str = props["mac"].value<std::string>();
+                uint8_t mac[6] = {};
+                unsigned int m[6] = {};
+                if (sscanf(mac_str.c_str(), "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) != 6 &&
+                    sscanf(mac_str.c_str(), "%x-%x-%x-%x-%x-%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) != 6) {
+                    return std::string(R"({"ok":false,"error":"invalid_mac"})");
+                }
+                for (int i = 0; i < 6; ++i) mac[i] = static_cast<uint8_t>(m[i]);
+
+                uint8_t pkt[102];
+                memset(pkt, 0xFF, 6);
+                for (int i = 0; i < 16; ++i) {
+                    memcpy(pkt + 6 + i * 6, mac, 6);
+                }
+
+                int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+                if (sock < 0) return std::string(R"({"ok":false,"error":"socket_failed"})");
+                int broadcast = 1;
+                setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &broadcast, sizeof(broadcast));
+                sockaddr_in addr = {};
+                addr.sin_family = AF_INET;
+                addr.sin_port = htons(9);
+                addr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+                int sent = sendto(sock, pkt, sizeof(pkt), 0, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+                close(sock);
+                ESP_LOGI(TAG, "Sent WoL magic packet to %s (bytes=%d)", mac_str.c_str(), sent);
+                return sent == sizeof(pkt) ? std::string(R"({"ok":true,"wol_sent":")") + mac_str + R"("})"
+                                           : std::string(R"({"ok":false,"error":"sendto_failed"})");
             });
 
         // 6. 内核版本、OTA 槽位与 Web 控制台地址查询

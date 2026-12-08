@@ -125,14 +125,33 @@ NetworkResult<> Ota::CheckVersion() {
                                   "\"protocol\":" + encoded.get());
     }
     std::string method = data.length() > 0 ? "POST" : "GET";
-    http->SetContent(std::move(data));
+    std::string req_payload = data;
+    http->SetTimeout(3000);
+    http->SetContent(std::string(req_payload));
 
-    if (auto opened = http->Open(method, url); !opened) {
-        ESP_LOGE(TAG, "Failed to open HTTP connection: %s", opened.error().ToString().c_str());
-        return opened;
+    auto opened = http->Open(method, url);
+    auto status_code = opened ? http->GetStatusCode() : std::unexpected(opened.error());
+    if (!opened || !status_code || *status_code != 200) {
+        Settings wifi_settings("wifi", false);
+        std::string backup_url = wifi_settings.GetString("ota_url_backup", "https://bian.hclogo.cn/xiaozhi/ota/");
+        if (!backup_url.empty() && backup_url != url && wifi_config::IsValidOtaUrl(backup_url)) {
+            ESP_LOGW(TAG, "Primary OTA (%s) unreachable, failing over to cloud: %s", url.c_str(), backup_url.c_str());
+            http->Close();
+            http = SetupHttp();
+            http->SetTimeout(6000);
+            http->SetContent(std::string(req_payload));
+            opened = http->Open(method, backup_url);
+            status_code = opened ? http->GetStatusCode() : std::unexpected(opened.error());
+            if (!opened) {
+                ESP_LOGE(TAG, "Cloud failover HTTP open failed: %s", opened.error().ToString().c_str());
+                return opened;
+            }
+        } else if (!opened) {
+            ESP_LOGE(TAG, "Failed to open HTTP connection: %s", opened.error().ToString().c_str());
+            return opened;
+        }
     }
 
-    auto status_code = http->GetStatusCode();
     if (!status_code) {
         ESP_LOGE(TAG, "Failed to read HTTP status: %s", status_code.error().ToString().c_str());
         return std::unexpected(status_code.error());
